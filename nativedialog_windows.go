@@ -1,215 +1,434 @@
 //go:build windows
 
-// Windows 原生文件选择器：直接调用系统 comdlg32/shell32 API，不走 Fyne 自绘对话框。
-// - 选文件：GetOpenFileNameW（支持多选、.ncm 过滤、模态相对主窗口）
-// - 选文件夹：SHBrowseForFolderW（资源管理器风格，带新建文件夹按钮）
+// Windows 原生文件选择器（现代 Common Item Dialog）：
+// 直接调用系统 COM 接口 IFileOpenDialog（CLSID_FileOpenDialog），
+// 呈现与资源管理器一致的大窗口（导航栏 + 列表 + 文件名框 + 打开/取消按钮）。
+// - 选文件：多选 + .ncm 过滤（FOS_ALLOWMULTISELECT）
+// - 选文件夹：同一对话框 + FOS_PICKFOLDERS（选择文件夹样式）
 // - 错误提示：MessageBoxW
-// owner 为 0 时以桌面为父窗口；传入 Fyne 主窗口句柄时对话框模态居中于其上方。
+// owner 为 0 时对话框无父窗口；传入主窗口句柄时模态居中于其上方。
+// COM 初始化：Fyne 已初始化 COM 时 CoInitializeEx 返回 RPC_E_CHANGED_MODE，
+// 本文件忽略该错误继续调用（与 Fyne 共用同一 Apartment）。
 package main
 
 import (
+	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"syscall"
 	"unsafe"
 
+	"github.com/go-ole/go-ole"
 	"golang.org/x/sys/windows"
 )
 
 var (
-	user32   = windows.NewLazySystemDLL("user32.dll")
-	comdlg32 = windows.NewLazySystemDLL("comdlg32.dll")
-	shell32  = windows.NewLazySystemDLL("shell32.dll")
-	ole32    = windows.NewLazySystemDLL("ole32.dll")
+	user32  = windows.NewLazySystemDLL("user32.dll")
+	ole32   = windows.NewLazySystemDLL("ole32.dll")
+	shell32 = windows.NewLazySystemDLL("shell32.dll")
 
-	procGetOpenFileNameW     = comdlg32.NewProc("GetOpenFileNameW")
-	procCommDlgExtendedErr   = comdlg32.NewProc("CommDlgExtendedError")
-	procMessageBoxW          = user32.NewProc("MessageBoxW")
-	procSHBrowseForFolderW   = shell32.NewProc("SHBrowseForFolderW")
-	procSHGetPathFromIDListW = shell32.NewProc("SHGetPathFromIDListW")
-	procCoTaskMemFree        = ole32.NewProc("CoTaskMemFree")
-	procGetForegroundWindow  = user32.NewProc("GetForegroundWindow")
+	procMessageBoxW                 = user32.NewProc("MessageBoxW")
+	procGetForegroundWindow         = user32.NewProc("GetForegroundWindow")
+	procCoCreateInstance            = ole32.NewProc("CoCreateInstance")
+	procSHCreateItemFromParsingName = shell32.NewProc("SHCreateItemFromParsingName")
+	procCoInitializeEx              = ole32.NewProc("CoInitializeEx")
 )
 
 const (
-	ofnAllowMultiSelect = 0x00000200
-	ofnExplorer         = 0x00080000
-	ofnFileMustExist    = 0x00001000
-	ofnPathMustExist    = 0x00000800
-	ofnHideReadOnly     = 0x00000004
-	ofnNoChangeDir      = 0x00000008
-	ofnEnableSizing     = 0x00800000
-
 	mbOK          = 0x00000000
 	mbIconError   = 0x00000010
 	mbIconWarning = 0x00000030
 	mbIconInfo    = 0x00000040
 	mbSystemModal = 0x00001000
 
-	fnErrBufferTooSmall = 0x3003
+	// HRESULT_CANCELLED (0x800704C7) —— 用户在现代对话框点取消时 Show 返回此码。
+	hrCancelled = 0x800704C7
+
+	// FILEOPENDIALOGOPTIONS
+	fosPickFolders      = 0x20
+	fosForceFileSystem  = 0x40
+	fosAllowMultiSelect = 0x200
+	fosNoChangeDir      = 0x8
+	fosPathMustExist    = 0x800
+	fosFileMustExist    = 0x1000
+
+	sigdnFileSysPath = 0x80058000 // SIGDN_FILESYSPATH
+
+	coinitApartmentThreaded = 0x2
+	clsctxInProcServer      = 0x1
 )
 
-// openFileNameW 对应 OPENFILENAMEW（Unicode 版），布局与微软头文件一致；
-// 64 位下 LP 指针均为 8 字节。
-type openFileNameW struct {
-	LStructSize       uint32
-	HwndOwner         windows.HWND
-	HInstance         windows.Handle
-	LpstrFilter       *uint16
-	LpstrCustomFilter *uint16
-	NMaxCustFilter    uint32
-	NFilterIndex      uint32
-	LpstrFile         *uint16
-	NMaxFile          uint32
-	LpstrFileTitle    *uint16
-	NMaxFileTitle     uint32
-	LpstrInitialDir   *uint16
-	LpstrTitle        *uint16
-	Flags             uint32
-	NFileOffset       uint16
-	NFileExtension    uint16
-	LpstrDefExt       *uint16
-	LCustData         uintptr
-	LpfnHook          uintptr
-	LpstrTemplateName *uint16
-	PvReserved        unsafe.Pointer
-	DwReserved        uint32
-	FlagsEx           uint32
-}
-
-type browseInfoW struct {
-	HwndOwner      windows.HWND
-	PidlRoot       unsafe.Pointer
-	PSZDisplayName *uint16
-	LpszTitle      *uint16
-	UlFlags        uint32
-	LpfnCallback   uintptr
-	LParam         uintptr
-	IImage         int32
-}
-
-const bifReturnOnlyFsDirs = 0x00000001
-
-// nativePickFiles 弹出原生“打开文件”多选对话框，返回选中的绝对路径；取消返回 nil。
-func nativePickFiles(owner windows.HWND, title string, initialDir string) ([]string, error) {
-	// 过滤器：双 null 结尾。
-	filter := "NCM 文件 (*.ncm)\x00*.ncm\x00所有文件 (*.*)\x00*.*\x00\x00"
-	filter16, err := syscall.UTF16FromString(filter)
-	if err != nil {
-		return nil, fmt.Errorf("构建过滤器失败: %w", err)
+var (
+	clsidFileOpenDialog = windows.GUID{
+		Data1: 0xDC1C5A9C, Data2: 0xE88A, Data3: 0x4DDE,
+		Data4: [8]byte{0xA5, 0xA1, 0x60, 0xF8, 0x2A, 0x20, 0xAE, 0xF7},
 	}
-	title16, err := syscall.UTF16PtrFromString(title)
+	iidIFileOpenDialog = windows.GUID{
+		Data1: 0xD57C7288, Data2: 0xD4AD, Data3: 0x4768,
+		Data4: [8]byte{0xBE, 0x02, 0x9D, 0x96, 0x95, 0x32, 0xD9, 0x60},
+	}
+	iidIShellItem = windows.GUID{
+		Data1: 0x43826D1E, Data2: 0xE718, Data3: 0x42EE,
+		Data4: [8]byte{0xBC, 0x55, 0xA1, 0x26, 0x1C, 0x37, 0xB8, 0xFE},
+	}
+)
+
+var errDialogCancelled = errors.New("cancelled by user")
+
+// ---- COM 接口虚表（按官方头文件顺序；IUnknown 三槽 + IModalWindow.Show 在最前） ----
+
+type unknownVtbl struct {
+	QueryInterface uintptr
+	AddRef         uintptr
+	Release        uintptr
+}
+
+type iFileDialogVtbl struct {
+	unknownVtbl
+	Show                uintptr // IModalWindow::Show
+	SetFileTypes        uintptr
+	SetFileTypeIndex    uintptr
+	GetFileTypeIndex    uintptr
+	Advise              uintptr
+	Unadvise            uintptr
+	SetOptions          uintptr
+	GetOptions          uintptr
+	SetDefaultFolder    uintptr
+	SetFolder           uintptr
+	GetFolder           uintptr
+	GetCurrentSelection uintptr
+	SetFileName         uintptr
+	GetFileName         uintptr
+	SetTitle            uintptr
+	SetOkButtonLabel    uintptr
+	SetFileNameLabel    uintptr
+	GetResult           uintptr
+	AddPlace            uintptr
+	SetDefaultExtension uintptr
+	Close               uintptr
+	SetClientGuid       uintptr
+	ClearClientData     uintptr
+	SetFilter           uintptr
+}
+
+type iFileOpenDialogVtbl struct {
+	iFileDialogVtbl
+	GetResults       uintptr
+	GetSelectedItems uintptr
+}
+
+type iFileDialog struct {
+	vtbl *iFileOpenDialogVtbl
+}
+
+type iShellItemVtbl struct {
+	unknownVtbl
+	BindToHandler  uintptr
+	GetParent      uintptr
+	GetDisplayName uintptr
+	GetAttributes  uintptr
+	Compare        uintptr
+}
+
+type iShellItem struct {
+	vtbl *iShellItemVtbl
+}
+
+type iShellItemArrayVtbl struct {
+	unknownVtbl
+	BindToHandler              uintptr
+	GetPropertyStore           uintptr
+	GetPropertyDescriptionList uintptr
+	GetAttributes              uintptr
+	GetCount                   uintptr
+	GetItemAt                  uintptr
+	EnumItems                  uintptr
+}
+
+type iShellItemArray struct {
+	vtbl *iShellItemArrayVtbl
+}
+
+type comDlgFilterSpec struct {
+	PszName *int16
+	PszSpec *int16
+}
+
+// ---- HRESULT 辅助 ----
+
+func hresultFailed(hr uintptr) bool { return int32(hr) < 0 }
+
+func hresultError(hr uintptr) error {
+	if !hresultFailed(hr) {
+		return nil
+	}
+	if uint32(hr) == hrCancelled {
+		return errDialogCancelled
+	}
+	return fmt.Errorf("COM 调用失败 (HRESULT=0x%08X)", uint32(hr))
+}
+
+func comRelease(ptr unsafe.Pointer) {
+	if ptr == nil {
+		return
+	}
+	vtbl := (**unknownVtbl)(ptr)
+	_, _, _ = syscall.SyscallN((*vtbl).Release, uintptr(ptr))
+}
+
+// 初始化 COM（已初始化时忽略 RPC_E_CHANGED_MODE）。
+func ensureCOM() {
+	_, _, _ = procCoInitializeEx.Call(0, coinitApartmentThreaded)
+}
+
+func createFileOpenDialog() (*iFileDialog, error) {
+	ensureCOM()
+	var unknown *iFileDialog
+	// CoCreateInstance(CLSID, NULL, CLSCTX_INPROC_SERVER, IID_IFileOpenDialog, &dlg)
+	r, _, _ := syscall.Syscall6(procCoCreateInstance.Addr(), 5,
+		uintptr(unsafe.Pointer(&clsidFileOpenDialog)),
+		0,
+		uintptr(clsctxInProcServer),
+		uintptr(unsafe.Pointer(&iidIFileOpenDialog)),
+		uintptr(unsafe.Pointer(&unknown)),
+		0)
+	if hresultFailed(r) {
+		return nil, hresultError(r)
+	}
+	if unknown == nil {
+		return nil, fmt.Errorf("创建文件对话框失败（返回空对象）")
+	}
+	return unknown, nil
+}
+
+func (d *iFileDialog) callShow(owner windows.HWND) error {
+	ret, _, _ := syscall.SyscallN(d.vtbl.Show, uintptr(unsafe.Pointer(d)), uintptr(owner))
+	return hresultError(ret)
+}
+
+func (d *iFileDialog) setTitle(title string) error {
+	p := ole.SysAllocString(title)
+	defer ole.SysFreeString(p)
+	ret, _, _ := syscall.SyscallN(d.vtbl.SetTitle, uintptr(unsafe.Pointer(d)), uintptr(unsafe.Pointer(p)))
+	return hresultError(ret)
+}
+
+func (d *iFileDialog) setOptions(options uint32) error {
+	ret, _, _ := syscall.SyscallN(d.vtbl.SetOptions, uintptr(unsafe.Pointer(d)), uintptr(options))
+	return hresultError(ret)
+}
+
+func (d *iFileDialog) getOptions() (uint32, error) {
+	var opts uint32
+	ret, _, _ := syscall.SyscallN(d.vtbl.GetOptions, uintptr(unsafe.Pointer(d)), uintptr(unsafe.Pointer(&opts)))
+	return opts, hresultError(ret)
+}
+
+func (d *iFileDialog) addOptions(extra uint32) error {
+	cur, err := d.getOptions()
 	if err != nil {
+		return err
+	}
+	return d.setOptions(cur | extra)
+}
+
+func (d *iFileDialog) setFileTypes(specs []comDlgFilterSpec) error {
+	if len(specs) == 0 {
+		return nil
+	}
+	ret, _, _ := syscall.SyscallN(d.vtbl.SetFileTypes,
+		uintptr(unsafe.Pointer(d)),
+		uintptr(len(specs)),
+		uintptr(unsafe.Pointer(&specs[0])))
+	return hresultError(ret)
+}
+
+func (d *iFileDialog) setFolderPath(path string, isDefault bool) error {
+	item, err := createShellItemFromPath(path)
+	if err != nil {
+		return err
+	}
+	defer comRelease(unsafe.Pointer(item))
+	fn := d.vtbl.SetFolder
+	if isDefault {
+		fn = d.vtbl.SetDefaultFolder
+	}
+	ret, _, _ := syscall.SyscallN(fn, uintptr(unsafe.Pointer(d)), uintptr(unsafe.Pointer(item)))
+	return hresultError(ret)
+}
+
+func (d *iFileDialog) getResultPath() (string, error) {
+	var item *iShellItem
+	ret, _, _ := syscall.SyscallN(d.vtbl.GetResult, uintptr(unsafe.Pointer(d)), uintptr(unsafe.Pointer(&item)))
+	if err := hresultError(ret); err != nil {
+		return "", err
+	}
+	if item == nil {
+		return "", errDialogCancelled
+	}
+	defer comRelease(unsafe.Pointer(item))
+	return shellItemDisplayPath(item)
+}
+
+func (d *iFileDialog) getResultsPaths() ([]string, error) {
+	var arr *iShellItemArray
+	ret, _, _ := syscall.SyscallN(d.vtbl.GetResults, uintptr(unsafe.Pointer(d)), uintptr(unsafe.Pointer(&arr)))
+	if err := hresultError(ret); err != nil {
 		return nil, err
 	}
-	var initDir16 *uint16
-	if initialDir != "" {
-		initDir16, err = syscall.UTF16PtrFromString(initialDir)
+	if arr == nil {
+		return nil, errDialogCancelled
+	}
+	defer comRelease(unsafe.Pointer(arr))
+	var count uint32
+	ret, _, _ = syscall.SyscallN(arr.vtbl.GetCount, uintptr(unsafe.Pointer(arr)), uintptr(unsafe.Pointer(&count)))
+	if err := hresultError(ret); err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, count)
+	for i := uint32(0); i < count; i++ {
+		var item *iShellItem
+		ret, _, _ = syscall.SyscallN(arr.vtbl.GetItemAt, uintptr(unsafe.Pointer(arr)), uintptr(i), uintptr(unsafe.Pointer(&item)))
+		if err := hresultError(ret); err != nil {
+			return nil, err
+		}
+		if item == nil {
+			continue
+		}
+		p, err := shellItemDisplayPath(item)
+		comRelease(unsafe.Pointer(item))
 		if err != nil {
 			return nil, err
 		}
+		out = append(out, p)
 	}
-	// 多选需要大缓冲（65536 个 uint16）。
-	fileBuf := make([]uint16, 65536)
-	ofn := openFileNameW{
-		LStructSize:     uint32(unsafe.Sizeof(openFileNameW{})),
-		HwndOwner:       owner,
-		LpstrFilter:     &filter16[0],
-		NFilterIndex:    1,
-		LpstrFile:       &fileBuf[0],
-		NMaxFile:        uint32(len(fileBuf)),
-		LpstrInitialDir: initDir16,
-		LpstrTitle:      title16,
-		Flags:           ofnAllowMultiSelect | ofnExplorer | ofnFileMustExist | ofnPathMustExist | ofnHideReadOnly | ofnNoChangeDir | ofnEnableSizing,
+	return out, nil
+}
+
+func createShellItemFromPath(path string) (*iShellItem, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
 	}
-	r1, _, callErr := procGetOpenFileNameW.Call(uintptr(unsafe.Pointer(&ofn)))
-	if r1 == 0 {
-		errCode, _, _ := procCommDlgExtendedErr.Call()
-		if errCode == 0 {
-			// 用户取消：CommDlgExtendedError 为 0。
+	p := ole.SysAllocString(abs)
+	defer ole.SysFreeString(p)
+	var item *iShellItem
+	r, _, _ := procSHCreateItemFromParsingName.Call(
+		uintptr(unsafe.Pointer(p)), 0,
+		uintptr(unsafe.Pointer(&iidIShellItem)),
+		uintptr(unsafe.Pointer(&item)))
+	if hresultFailed(r) {
+		return nil, hresultError(r)
+	}
+	return item, nil
+}
+
+func shellItemDisplayPath(item *iShellItem) (string, error) {
+	var namePtr *uint16
+	ret, _, _ := syscall.SyscallN(item.vtbl.GetDisplayName, uintptr(unsafe.Pointer(item)), uintptr(sigdnFileSysPath), uintptr(unsafe.Pointer(&namePtr)))
+	if err := hresultError(ret); err != nil {
+		return "", err
+	}
+	defer ole.CoTaskMemFree(uintptr(unsafe.Pointer(namePtr)))
+	return ole.LpOleStrToString(namePtr), nil
+}
+
+func pathExists(p string) bool {
+	if p == "" {
+		return false
+	}
+	info, err := os.Stat(p)
+	return err == nil && info.IsDir()
+}
+
+// ---------------- 对外 API（与 gui.go 约定一致） ----------------
+
+// nativePickFiles 弹出原生“打开文件”多选对话框（资源管理器样式），取消返回 nil。
+func nativePickFiles(owner windows.HWND, title string, initialDir string) ([]string, error) {
+	dlg, err := createFileOpenDialog()
+	if err != nil {
+		return nil, err
+	}
+	defer comRelease(unsafe.Pointer(dlg))
+
+	if title != "" {
+		if err := dlg.setTitle(title); err != nil {
+			return nil, err
+		}
+	}
+	// 过滤器：先设 .ncm，再设全部文件（对话框默认选中第一项）。
+	name1 := ole.SysAllocString("NCM 文件 (*.ncm)")
+	spec1 := ole.SysAllocString("*.ncm")
+	name2 := ole.SysAllocString("所有文件 (*.*)")
+	spec2 := ole.SysAllocString("*.*")
+	defer ole.SysFreeString(name1)
+	defer ole.SysFreeString(spec1)
+	defer ole.SysFreeString(name2)
+	defer ole.SysFreeString(spec2)
+	specs := []comDlgFilterSpec{{PszName: name1, PszSpec: spec1}, {PszName: name2, PszSpec: spec2}}
+	if err := dlg.setFileTypes(specs); err != nil {
+		return nil, err
+	}
+	if err := dlg.addOptions(fosAllowMultiSelect | fosForceFileSystem | fosNoChangeDir | fosPathMustExist | fosFileMustExist); err != nil {
+		return nil, err
+	}
+	if pathExists(initialDir) {
+		// SetDefaultFolder 决定首次打开位置（SetFolder 会覆盖 MRU 且只在对话框未显示时
+		// 偶尔被忽略）；两者都调，确保初始目录直达目标路径。
+		_ = dlg.setFolderPath(initialDir, true)
+		_ = dlg.setFolderPath(initialDir, false)
+	}
+	if err := dlg.callShow(owner); err != nil {
+		if errors.Is(err, errDialogCancelled) {
 			return nil, nil
 		}
-		if errCode == fnErrBufferTooSmall {
-			return nil, fmt.Errorf("选择的文件过多（超出系统对话框缓冲区），请分批选择")
-		}
-		_ = callErr
-		return nil, fmt.Errorf("打开文件对话框失败（扩展错误 %d）", errCode)
+		return nil, err
 	}
-	return parseMultiSelectBuffer(fileBuf), nil
+	paths, err := dlg.getResultsPaths()
+	if err != nil {
+		if errors.Is(err, errDialogCancelled) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return paths, nil
 }
 
-// parseMultiSelectBuffer 解析 GetOpenFileName 多选缓冲：
-// - 单文件：单个完整路径，后跟双 null。
-// - 多文件：第一个字符串是目录，其余是文件名，末尾双 null。
-func parseMultiSelectBuffer(buf []uint16) []string {
-	var parts []string
-	start := 0
-	for i, c := range buf {
-		if c == 0 {
-			if i == start {
-				break // 双 null 结束
-			}
-			parts = append(parts, syscall.UTF16ToString(buf[start:i]))
-			start = i + 1
-		}
-	}
-	if len(parts) == 0 {
-		return nil
-	}
-	if len(parts) == 1 {
-		return []string{parts[0]}
-	}
-	dir := parts[0]
-	out := make([]string, 0, len(parts)-1)
-	for _, name := range parts[1:] {
-		out = append(out, filepath.Join(dir, name))
-	}
-	return out
-}
-
-// nativePickFolder 弹出原生“浏览文件夹”对话框，返回选中目录；取消返回空串。
+// nativePickFolder 弹出原生“选择文件夹”对话框（与文件对话框同款大窗口样式），取消返回空串。
 func nativePickFolder(owner windows.HWND, title string, initialDir string) (string, error) {
-	// 需要初始化 COM 以支持新风格（BIF_NEWDIALOGSTYLE 需要 OleInitialize）。
-	// 用 CoInitializeEx（单线程套间）；已初始化时返回 RPC_E_CHANGED_MODE (0x80010106)，忽略继续。
-	ole32ProcCoInit := ole32.NewProc("CoInitializeEx")
-	_, _, _ = ole32ProcCoInit.Call(0, 0x02) // COINIT_APARTMENTTHREADED=2
-	// 不调用 CoUninitialize，由进程退出回收（Fyne 本身也会初始化 COM，重复初始化安全）。
-
-	title16, err := syscall.UTF16PtrFromString(title)
+	dlg, err := createFileOpenDialog()
 	if err != nil {
 		return "", err
 	}
-	var displayName [260]uint16
-	bi := browseInfoW{
-		HwndOwner:      owner,
-		PSZDisplayName: &displayName[0],
-		LpszTitle:      title16,
-		UlFlags:        bifReturnOnlyFsDirs | 0x00000040, // BIF_NEWDIALOGSTYLE
-	}
-	if initialDir != "" {
-		// 通过 pidlRoot 指向初始目录（解析显示名）。失败则从当前目录开始，不致命。
-		init16, err := syscall.UTF16PtrFromString(initialDir)
-		if err == nil {
-			var pidl unsafe.Pointer
-			procSHParse := shell32.NewProc("SHParseDisplayName")
-			r, _, _ := procSHParse.Call(uintptr(unsafe.Pointer(init16)), 0, uintptr(unsafe.Pointer(&pidl)), 0, 0)
-			if r == 0 && pidl != nil {
-				bi.PidlRoot = pidl
-				defer procCoTaskMemFree.Call(uintptr(pidl))
-			}
+	defer comRelease(unsafe.Pointer(dlg))
+
+	if title != "" {
+		if err := dlg.setTitle(title); err != nil {
+			return "", err
 		}
 	}
-	pidlPtr, _, _ := procSHBrowseForFolderW.Call(uintptr(unsafe.Pointer(&bi)))
-	if pidlPtr == 0 {
-		return "", nil
+	if err := dlg.addOptions(fosPickFolders | fosForceFileSystem | fosNoChangeDir | fosPathMustExist); err != nil {
+		return "", err
 	}
-	defer procCoTaskMemFree.Call(pidlPtr)
-	var pathBuf [1024]uint16
-	r, _, _ := procSHGetPathFromIDListW.Call(pidlPtr, uintptr(unsafe.Pointer(&pathBuf[0])))
-	if r == 0 {
-		return "", fmt.Errorf("读取所选文件夹失败")
+	if pathExists(initialDir) {
+		_ = dlg.setFolderPath(initialDir, true)
+		_ = dlg.setFolderPath(initialDir, false)
 	}
-	return syscall.UTF16ToString(pathBuf[:]), nil
+	if err := dlg.callShow(owner); err != nil {
+		if errors.Is(err, errDialogCancelled) {
+			return "", nil
+		}
+		return "", err
+	}
+	p, err := dlg.getResultPath()
+	if err != nil {
+		if errors.Is(err, errDialogCancelled) {
+			return "", nil
+		}
+		return "", err
+	}
+	return p, nil
 }
 
 // nativeMessageBox 弹原生消息框（替代 Fyne dialog，避免自绘风格不一致）。

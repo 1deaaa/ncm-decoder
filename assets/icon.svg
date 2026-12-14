@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  ncm-decoder 图标主稿（极简版）：assets/icon.svg
+  无文字、无锁。图形语言：文件轮廓 → 箭头 → 声波条。
+    左：圆角文件轮廓（加密容器）　中：金色箭头（解密）　右：白色声波（原始音频）
+  管线：render-icons.ps1 渲染 1024 母版并缩放生成各尺寸 PNG、合成 app.ico，
+        再由 rsrc 嵌入 exe。改图只改本文件并重跑渲染脚本。
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="ncm-decoder 图标：文件经箭头变为声波">
+  <defs>
+    <linearGradient id="card" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#353B4A"/>
+      <stop offset="0.55" stop-color="#212632"/>
+      <stop offset="1" stop-color="#161A22"/>
+    </linearGradient>
+    <linearGradient id="arrowGold" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#FFC85C"/>
+      <stop offset="1" stop-color="#EE9330"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 底卡：深色圆角 + 细内描边 -->
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#card)"/>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="none" stroke="#FFFFFF" stroke-opacity="0.13" stroke-width="2.5"/>
+
+  <!-- 左：文件轮廓（描边文档，内部两行短线示意内容，不加任何文字） -->
+  <g fill="none" stroke-linejoin="round">
+    <path d="M38 58 L88 58 L112 86 L112 198 Q112 210 100 210 L38 210 Q26 210 26 198 L26 70 Q26 58 38 58 Z"
+          stroke="#FFFFFF" stroke-width="11" opacity="0.92"/>
+    <path d="M88 58 L88 86 L112 86" stroke="#FFFFFF" stroke-width="9" opacity="0.55"/>
+    <path d="M42 118 H78" stroke="#FFFFFF" stroke-width="9" stroke-linecap="round" opacity="0.5"/>
+    <path d="M42 140 H96" stroke="#FFFFFF" stroke-width="9" stroke-linecap="round" opacity="0.5"/>
+    <path d="M42 162 H66" stroke="#FFFFFF" stroke-width="9" stroke-linecap="round" opacity="0.5"/>
+  </g>
+
+  <!-- 中：金色箭头 -->
+  <g>
+    <path d="M128 134 H162" stroke="url(#arrowGold)" stroke-width="13" stroke-linecap="round"/>
+    <path d="M154 116 L180 134 L154 152 Z" fill="url(#arrowGold)"/>
+  </g>
+
+  <!-- 右：声波（三根竖条，中间最长） -->
+  <g stroke-linecap="round">
+    <path d="M198 116 V152" stroke="#FFFFFF" stroke-width="11" opacity="0.55"/>
+    <path d="M214 104 V164" stroke="#FFFFFF" stroke-width="12" opacity="0.82"/>
+    <path d="M230 92 V176" stroke="#FFFFFF" stroke-width="12"/>
+  </g>
+</svg>
