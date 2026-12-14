@@ -1,0 +1,30 @@
+ncm-decoder
+==========
+
+本项目（ncm-decoder）以 MIT 许可证开源（见 LICENSE），同时受 DISCLAIMER.md
+免责声明约束。
+
+上游致谢与血统声明
+------------------
+本项目的解密原理与文件格式分析，主要参考以下上游工作（按来源先后）：
+
+1. taurusxin/ncmdump（C++，市面最早公开的 NCM 转换实现，MIT 许可证）
+   —— NCM 容器结构、AES 密钥用途与魔改 RC4 流解密的基本事实来源。
+
+2. charlotte-xiao/NCM2MP3（Java 版，2023 年已归档，无 LICENSE 文件、
+   README 声明“仅供学习用途，请勿使用其盈利”）
+   —— 本项目 Java 对照实现：Converter.java 对头部各段的处理顺序、
+   AES.java 的两个 ECB 密钥、CR4.java 的 KSA/PRGA、combineFile 的
+   “写标题/歌手/专辑/封面”行为，均在 Go 版中逐项对齐复核。
+   本仓库的 Go 代码为独立重写（Go + Fyne），未逐行翻译 Java 源码；
+   保留此声明是为明晰来源、致谢原作者 charlotte-xiao 的格式分析工作。
+
+感谢上述作者的公开分享。本项目不隶属于任何上游项目，不暗示其背书。
+
+第三方组件
+----------
+- Fyne (fyne.io/fyne/v2)：BSD-3-Clause 许可证，桌面 GUI 框架。
+- golang.org/x/sys/windows：BSD-3-Clause 许可证，Windows 原生对话框调用。
+- 其余代码仅使用 Go 标准库。
+
+完整许可证文本见仓库 LICENSE 文件（本项目部分）。
