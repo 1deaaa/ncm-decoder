@@ -1,48 +1,86 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  ncm-decoder 图标主稿（极简版）：assets/icon.svg
-  无文字、无锁。图形语言：文件轮廓 → 箭头 → 声波条。
-    左：圆角文件轮廓（加密容器）　中：金色箭头（解密）　右：白色声波（原始音频）
-  管线：render-icons.ps1 渲染 1024 母版并缩放生成各尺寸 PNG、合成 app.ico，
-        再由 rsrc 嵌入 exe。改图只改本文件并重跑渲染脚本。
+  ncm-decoder 应用图标（256×256 矢量母稿）
+  设计语言：深色圆角底座 + 网易云绯红黑胶唱片 + 金色解锁弧光 + 纯白双音符
+  兼顾 256px 桌面大图标质感与 16px/32px 标题栏及任务栏高对比度识别。
 -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="ncm-decoder 图标：文件经箭头变为声波">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="ncm-decoder 图标">
   <defs>
-    <linearGradient id="card" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#353B4A"/>
-      <stop offset="0.55" stop-color="#212632"/>
-      <stop offset="1" stop-color="#161A22"/>
+    <!-- 底座渐变 -->
+    <linearGradient id="bgCard" x1="24" y1="16" x2="232" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#282D3D"/>
+      <stop offset="0.55" stop-color="#191C26"/>
+      <stop offset="1" stop-color="#101219"/>
     </linearGradient>
-    <linearGradient id="arrowGold" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#FFC85C"/>
-      <stop offset="1" stop-color="#EE9330"/>
+
+    <!-- 绯红光晕 -->
+    <radialGradient id="redGlow" cx="128" cy="132" r="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#F24949" stop-opacity="0.34"/>
+      <stop offset="0.65" stop-color="#D4352B" stop-opacity="0.10"/>
+      <stop offset="1" stop-color="#D4352B" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- 唱片绯红渐变 -->
+    <linearGradient id="vinylRed" x1="68" y1="64" x2="188" y2="200" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FF5E5B"/>
+      <stop offset="0.48" stop-color="#E03834"/>
+      <stop offset="1" stop-color="#A81E24"/>
     </linearGradient>
+
+    <!-- 解锁金色渐变 -->
+    <linearGradient id="unlockGold" x1="148" y1="42" x2="212" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFE082"/>
+      <stop offset="0.55" stop-color="#FFB74D"/>
+      <stop offset="1" stop-color="#F57C00"/>
+    </linearGradient>
+
+    <!-- 白色音符高光渐变 -->
+    <linearGradient id="noteWhite" x1="96" y1="86" x2="164" y2="176" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#E9EDF5"/>
+    </linearGradient>
+
+    <!-- 投影滤镜 -->
+    <filter id="softShadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="6" stdDeviation="7" flood-color="#000000" flood-opacity="0.45"/>
+    </filter>
+    <filter id="noteShadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#4A090C" flood-opacity="0.48"/>
+    </filter>
   </defs>
 
-  <!-- 底卡：深色圆角 + 细内描边 -->
-  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#card)"/>
-  <rect x="8" y="8" width="240" height="240" rx="56" fill="none" stroke="#FFFFFF" stroke-opacity="0.13" stroke-width="2.5"/>
+  <!-- 1. 圆角方形底座（留白边距确保透明圆角干净不裁切） -->
+  <rect x="14" y="14" width="228" height="228" rx="54" fill="url(#bgCard)"/>
+  <rect x="14" y="14" width="228" height="228" rx="54" fill="url(#redGlow)"/>
+  <rect x="15.5" y="15.5" width="225" height="225" rx="52.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="3"/>
 
-  <!-- 左：文件轮廓（描边文档，内部两行短线示意内容，不加任何文字） -->
-  <g fill="none" stroke-linejoin="round">
-    <path d="M38 58 L88 58 L112 86 L112 198 Q112 210 100 210 L38 210 Q26 210 26 198 L26 70 Q26 58 38 58 Z"
-          stroke="#FFFFFF" stroke-width="11" opacity="0.92"/>
-    <path d="M88 58 L88 86 L112 86" stroke="#FFFFFF" stroke-width="9" opacity="0.55"/>
-    <path d="M42 118 H78" stroke="#FFFFFF" stroke-width="9" stroke-linecap="round" opacity="0.5"/>
-    <path d="M42 140 H96" stroke="#FFFFFF" stroke-width="9" stroke-linecap="round" opacity="0.5"/>
-    <path d="M42 162 H66" stroke="#FFFFFF" stroke-width="9" stroke-linecap="round" opacity="0.5"/>
+  <!-- 2. 主体黑胶唱片（右上角保留开口，表达“解封/解密”） -->
+  <g filter="url(#softShadow)">
+    <!-- 唱片主体圆盘 -->
+    <circle cx="126" cy="134" r="76" fill="url(#vinylRed)"/>
+    <!-- 唱片深色内圈，增强层次与对比 -->
+    <circle cx="126" cy="134" r="56" fill="#1D161E" fill-opacity="0.30"/>
+    <!-- 细纹唱片凹槽 -->
+    <circle cx="126" cy="134" r="66" fill="none" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="2.5"/>
+    <circle cx="126" cy="134" r="46" fill="none" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="2"/>
   </g>
 
-  <!-- 中：金色箭头 -->
-  <g>
-    <path d="M128 134 H162" stroke="url(#arrowGold)" stroke-width="13" stroke-linecap="round"/>
-    <path d="M154 116 L180 134 L154 152 Z" fill="url(#arrowGold)"/>
+  <!-- 3. 右上角金色解锁双弧与节点（与唱片边缘留出清晰呼吸间距） -->
+  <g fill="none" stroke-linecap="round">
+    <path d="M 152 38 A 96 96 0 0 1 220 106" stroke="url(#unlockGold)" stroke-width="10"/>
+    <path d="M 158 58 A 80 80 0 0 1 204 104" stroke="#FFD166" stroke-width="6.5" stroke-opacity="0.92"/>
+    <circle cx="220" cy="106" r="6" fill="#FFE082"/>
   </g>
 
-  <!-- 右：声波（三根竖条，中间最长） -->
-  <g stroke-linecap="round">
-    <path d="M198 116 V152" stroke="#FFFFFF" stroke-width="11" opacity="0.55"/>
-    <path d="M214 104 V164" stroke="#FFFFFF" stroke-width="12" opacity="0.82"/>
-    <path d="M230 92 V176" stroke="#FFFFFF" stroke-width="12"/>
+  <!-- 4. 中心纯白双连音符（视觉居中于唱片，16px 下依然清晰） -->
+  <g filter="url(#noteShadow)" fill="url(#noteWhite)">
+    <!-- 连音横梁 -->
+    <path d="M 115 95 L 160 85 Q 165 84 165 89 L 165 101 Q 165 105 160 106 L 115 116 Z"/>
+    <!-- 左竖杆与左音符头 -->
+    <rect x="115" y="97" width="11" height="57" rx="4"/>
+    <ellipse cx="108" cy="154" rx="18" ry="13.5" transform="rotate(-18 108 154)"/>
+    <!-- 右竖杆与右音符头 -->
+    <rect x="154" y="87" width="11" height="57" rx="4"/>
+    <ellipse cx="147" cy="144" rx="18" ry="13.5" transform="rotate(-18 147 144)"/>
   </g>
 </svg>

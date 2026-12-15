@@ -16,7 +16,8 @@ $edge = $edgeCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $edge) { throw "未找到 Microsoft Edge，无法渲染 SVG。请安装 Edge 后重试。" }
 
 $tmp = Join-Path $env:TEMP "ncm-icon-render"
-New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+$prof = Join-Path $tmp "edge-profile"
+New-Item -ItemType Directory -Force -Path $prof | Out-Null
 $html = @"
 <!doctype html><html><head><meta charset="utf-8"><style>
 html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;overflow:hidden}
@@ -29,12 +30,26 @@ $htmlPath = Join-Path $tmp "render.html"
 [System.IO.File]::WriteAllText($htmlPath, $html, (New-Object System.Text.UTF8Encoding $false))
 $fileUrl = "file:///" + ($htmlPath -replace '\\', '/')
 $masterPng = Join-Path $tmp "master-1024.png"
+Remove-Item -LiteralPath $masterPng -Force -ErrorAction SilentlyContinue
 
-& $edge --headless --disable-gpu --hide-scrollbars --force-device-scale-factor=1 --window-size="1024,1024" --screenshot="$masterPng" $fileUrl 2>&1 | Out-Null
-if (-not (Test-Path $masterPng)) { throw "Edge 大图渲染失败" }
+$proc = Start-Process -FilePath $edge -ArgumentList @(
+    "--headless=new",
+    "--user-data-dir=$prof",
+    "--no-first-run",
+    "--disable-gpu",
+    "--hide-scrollbars",
+    "--default-background-color=00000000",
+    "--force-device-scale-factor=1",
+    "--window-size=1024,1024",
+    "--screenshot=$masterPng",
+    $fileUrl
+) -Wait -PassThru -NoNewWindow
+if ($proc.ExitCode -ne 0 -or -not (Test-Path $masterPng)) { throw "Edge 大图渲染失败 (ExitCode=$($proc.ExitCode))" }
 Write-Host "已渲染母版 master-1024.png ($((Get-Item $masterPng).Length) 字节)"
 
 $master = [System.Drawing.Image]::FromFile($masterPng)
+$attr = New-Object System.Drawing.Imaging.ImageAttributes
+$attr.SetWrapMode([System.Drawing.Drawing2D.WrapMode]::TileFlipXY)
 try {
     foreach ($s in $sizes) {
         $outPng = Join-Path $PSScriptRoot "icon-$s.png"
@@ -45,14 +60,18 @@ try {
         $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
         $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
         $g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
-        $g.DrawImage($master, 0, 0, $s, $s)
+        $destRect = New-Object System.Drawing.Rectangle 0, 0, $s, $s
+        $g.DrawImage($master, $destRect, 0, 0, $master.Width, $master.Height, [System.Drawing.GraphicsUnit]::Pixel, $attr)
         $g.Dispose()
         $bmp.Save($outPng, [System.Drawing.Imaging.ImageFormat]::Png)
         $bmp.Dispose()
         Write-Host "已生成 icon-$s.png"
     }
 }
-finally { $master.Dispose() }
+finally {
+    $attr.Dispose()
+    $master.Dispose()
+}
 
 # 合成 ICO（PNG 压缩条目）
 $icoPath = Join-Path $PSScriptRoot "app.ico"

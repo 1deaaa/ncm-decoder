@@ -5,6 +5,11 @@ package main
 
 import "errors"
 
+const (
+	mbOK       = 0x00000000
+	mbIconInfo = 0x00000040
+)
+
 // nativePickFiles 非 Windows 占位实现（发行目标为 Windows，该平台返回错误提示）。
 func nativePickFiles(owner uintptr, title string, initialDir string) ([]string, error) {
 	return nil, errors.New("当前平台仅支持 Windows 原生对话框，请使用拖放添加文件")

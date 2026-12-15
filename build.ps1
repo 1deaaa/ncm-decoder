@@ -10,7 +10,7 @@ if (-not (Get-Command rsrc -ErrorAction SilentlyContinue)) {
     $env:Path = "$env:USERPROFILE\go\bin;$env:Path"
 }
 
-if (-not (Test-Path resource.syso)) {
+if (-not (Test-Path resource.syso) -or ((Get-Item "assets\app.ico").LastWriteTime -gt (Get-Item "resource.syso").LastWriteTime)) {
     rsrc -arch amd64 -ico assets\app.ico -o resource.syso
 }
 

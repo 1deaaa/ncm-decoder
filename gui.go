@@ -4,6 +4,7 @@
 package main
 
 import (
+	_ "embed"
 	"fmt"
 	"image/color"
 	"math"
@@ -26,6 +27,9 @@ import (
 	"github.com/1deaaa/ncm-decoder/internal/ncm"
 )
 
+//go:embed assets/icon-256.png
+var appIconPNG []byte
+
 type taskItem struct {
 	src     string
 	outPath string
@@ -47,13 +51,21 @@ func runGUI(initialPaths []string) {
 		_ = os.Chdir(filepath.Dir(exe))
 	}
 	application := app.NewWithID("ncm-decoder.app")
+	appIcon := fyne.NewStaticResource("app-icon.png", appIconPNG)
+	application.SetIcon(appIcon)
 	application.Settings().SetTheme(newModernTheme())
 
 	win := application.NewWindow("NCM 转原始格式")
-	win.Resize(fyne.NewSize(760, 560))
+	win.SetIcon(appIcon)
+	win.Resize(fyne.NewSize(760, 600))
 	win.CenterOnScreen()
 
 	ui := newUI(win)
+	application.Lifecycle().SetOnEnteredForeground(func() {
+		fyne.Do(func() {
+			ui.refreshDefaultAssocState()
+		})
+	})
 	win.SetOnDropped(func(_ fyne.Position, uris []fyne.URI) {
 		var paths []string
 		for _, u := range uris {
@@ -120,11 +132,12 @@ type ui struct {
 	dropAnim   *fyne.Animation
 	emptyStack fyne.CanvasObject
 
-	outEntry    *widget.Entry
-	subFolder   *widget.Check
-	progress    *widget.ProgressBar
-	progressPct *widget.Label
-	statusLbl   *widget.Label
+	outEntry         *widget.Entry
+	subFolder        *widget.Check
+	defaultOpenCheck *widget.Check
+	progress         *widget.ProgressBar
+	progressPct      *widget.Label
+	statusLbl        *widget.Label
 
 	convertBtn *widget.Button
 	clearBtn   *widget.Button
@@ -132,11 +145,14 @@ type ui struct {
 	progressFrom float64
 	progressMu   sync.Mutex
 
-	listMu sync.Mutex
+	listMu       sync.Mutex
+	loading      bool
+	syncingAssoc bool
 }
 
 func newUI(win fyne.Window) *ui {
-	u := &ui{win: win, state: &guiState{}}
+	cfg := loadAppConfig()
+	u := &ui{win: win, state: &guiState{}, loading: true}
 
 	// ---------- 1) 拖放区（空态大卡片，有任务后隐藏，改为列表）----------
 	u.dropIcon = canvas.NewImageFromResource(theme.DocumentIcon())
@@ -241,11 +257,18 @@ func newUI(win fyne.Window) *ui {
 	outTitle := widget.NewLabelWithStyle("输出目录", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 	outHint := widget.NewLabel("留空则每首歌输出到它自己的同目录；填了则全部输出到这里。")
 	u.subFolder = widget.NewCheck("在歌曲目录下新建 converted 子文件夹", func(bool) { u.syncOutputOptions() })
+	u.defaultOpenCheck = widget.NewCheck("将本程序设为系统 .ncm 默认打开方式（双击不弹窗，静默输出到音乐文件所在目录）", func(checked bool) {
+		u.onDefaultAssocToggled(checked)
+	})
+	u.outEntry.SetText(cfg.OutputDir)
+	u.subFolder.SetChecked(cfg.SubFolder)
+	u.setAssocChecked(isDefaultNCMAssociation())
 	outputBox := container.NewVBox(
 		outTitle,
 		container.NewBorder(nil, nil, nil, browseBtn, u.outEntry),
 		outHint,
 		u.subFolder,
+		u.defaultOpenCheck,
 	)
 
 	// ---------- 4) 添加按钮行（文件 / 文件夹 / 清空）----------
@@ -277,6 +300,7 @@ func newUI(win fyne.Window) *ui {
 	)
 	root := container.NewBorder(nil, footer, nil, nil, container.NewPadded(u.emptyStack))
 	u.root = root
+	u.loading = false
 	u.syncOutputOptions()
 	return u
 }
@@ -351,7 +375,66 @@ func (u *ui) syncOutputOptions() {
 	} else {
 		u.subFolder.Enable()
 	}
+	if !u.loading {
+		_ = updateOutputConfig(manual, u.subFolder.Checked)
+	}
 	u.updatePreviews()
+}
+
+func (u *ui) setAssocChecked(checked bool) {
+	if u.defaultOpenCheck == nil {
+		return
+	}
+	u.syncingAssoc = true
+	u.defaultOpenCheck.SetChecked(checked)
+	u.syncingAssoc = false
+}
+
+func (u *ui) refreshDefaultAssocState() {
+	u.setAssocChecked(isDefaultNCMAssociation())
+}
+
+func (u *ui) onDefaultAssocToggled(checked bool) {
+	if u.syncingAssoc || u.loading {
+		return
+	}
+	owner := foregroundOwnerHWND()
+	if checked {
+		needsSettings, err := setDefaultNCMAssociation()
+		if err != nil {
+			u.setAssocChecked(isDefaultNCMAssociation())
+			nativeErrorBox(owner, "设置默认打开方式失败", err)
+			u.setStatus("设置 .ncm 默认打开方式失败：" + err.Error())
+			return
+		}
+		if needsSettings {
+			u.setAssocChecked(isDefaultNCMAssociation())
+			u.setStatus("已注册为 .ncm 可选程序；请在系统「默认应用」中将 .ncm 设为「NCM 转原始格式」")
+			nativeMessageBox(owner, "已注册本程序为 .ncm 打开方式。\n\n由于系统当前已锁定其他默认程序，请在即将打开的 Windows「默认应用」页面中，将 .ncm 的默认应用选择为「NCM 转原始格式」。", "需要确认默认应用", mbOK|mbIconInfo)
+			openDefaultAppsSettings()
+			return
+		}
+		u.setAssocChecked(true)
+		u.setStatus("已设为系统 .ncm 默认打开方式，双击文件将静默输出到音乐文件所在目录")
+		return
+	}
+
+	stillDefault, err := unsetDefaultNCMAssociation()
+	if err != nil {
+		u.setAssocChecked(isDefaultNCMAssociation())
+		nativeErrorBox(owner, "取消默认打开方式失败", err)
+		u.setStatus("取消 .ncm 默认打开方式失败：" + err.Error())
+		return
+	}
+	if stillDefault {
+		u.setAssocChecked(true)
+		u.setStatus("系统默认应用仍锁定为本程序，请在 Windows「默认应用」中改为其他程序")
+		nativeMessageBox(owner, "已清理本程序的临时注册项，但系统当前仍通过 Windows 默认应用设置将 .ncm 锁定为本程序。\n\n如需改用其他软件打开，请在即将打开的设置页面中更换 .ncm 的默认应用。", "需要在系统设置中更换", mbOK|mbIconInfo)
+		openDefaultAppsSettings()
+		return
+	}
+	u.setAssocChecked(false)
+	u.setStatus("已取消本程序作为系统 .ncm 默认打开方式")
 }
 
 func (u *ui) updatePreviews() {

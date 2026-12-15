@@ -13,7 +13,8 @@
 - **转成原始格式**：输出扩展名由 NCM 内嵌元数据决定（`.flac` / `.mp3` / `.wav` / `.m4a` / `.ogg` / `.opus` / `.aiff` 等），不转码。
 - **全量标签转写**：标题 / 歌手 / 专辑 / 封面写入标签（FLAC 的 Vorbis+PICTURE、MP3 的 ID3v2.4、WAV 的 LIST/INFO+ID3 块、M4A 的 ilst/covr、Ogg/Opus 注释包、AIFF 的 NAME/AUTH/ID3 块）。
 - **三种入口**：图形界面（拖放 + 按钮添加）、命令行 `-c`、把文件/文件夹直接拖到 exe 上。
-- **输出策略**：默认输出到歌曲同目录；可手动指定输出目录；可勾选“在歌曲目录下生成 `converted/` 子文件夹”（手动目录优先）。
+- **输出策略**：默认输出到歌曲同目录；可手动指定输出目录（自动持久化保存）；可勾选“在歌曲目录下生成 `converted/` 子文件夹”（手动目录优先）。
+- **默认打开方式（Windows）**：支持在界面中勾选“将本程序设为系统 `.ncm` 默认打开方式”，勾选后立即生效；双击 `.ncm` 文件将静默转换并输出到音乐文件所在目录，不弹出窗口。
 - **Windows 原生选择器**：文件/文件夹选择均为系统原生对话框（支持多选）。
 - **高分屏适配**：Fyne 矢量渲染自动跟随系统 DPI；空态图标漂浮动画，进度补间动画。
 
@@ -59,6 +60,7 @@ cd ncm-decoder
 | （无参双击） | 打开图形界面 |
 | `-v` / `--view` | 打开图形界面 |
 | `-c` / `--convert <路径...>` | 直接转换（输出到歌曲同目录），支持文件与文件夹（递归） |
+| `-o` / `--open <路径...>` | 静默转换并输出到音乐文件所在目录（不弹窗，供默认打开方式双击使用） |
 | `-h` / `--help` | 显示帮助 |
 | 拖到 exe 上（带路径参数） | 等同 `-c`，转换后退出，不打开窗口 |
 
@@ -84,9 +86,12 @@ NCM 文件顺序结构：Magic Header（10 字节，跳过）→ RC4 密钥段 �
 ## 项目结构
 
 ```
-main.go                  命令行入口（拖放 exe / -c / -v / -h）
+main.go                  命令行入口（拖放 exe / -c / -o / -v / -h）
 gui.go                   图形界面（Fyne，单列逻辑流）
-nativedialog_windows.go  Windows 原生文件选择器（GetOpenFileNameW 多选 / SHBrowseForFolder）
+config.go                持久化配置与关联记录存储
+assoc_windows.go         Windows .ncm 默认打开方式注册与检测
+assoc_other.go           非 Windows 平台关联占位实现
+nativedialog_windows.go  Windows 原生文件选择器（IFileOpenDialog / MessageBoxW）
 internal/ncm/
   crypto.go              AES-128 ECB + 魔改 RC4（KSA/PRGA）
   ncm.go                 头部解析 + 流式解密 + 转换总控
