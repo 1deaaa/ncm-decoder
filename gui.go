@@ -262,6 +262,7 @@ func newUI(win fyne.Window) *ui {
 	})
 	u.outEntry.SetText(cfg.OutputDir)
 	u.subFolder.SetChecked(cfg.SubFolder)
+	syncDefaultNCMAssociationMetadata()
 	u.setAssocChecked(isDefaultNCMAssociation())
 	outputBox := container.NewVBox(
 		outTitle,

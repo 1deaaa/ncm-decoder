@@ -16,3 +16,5 @@ func unsetDefaultNCMAssociation() (bool, error) {
 }
 
 func openDefaultAppsSettings() {}
+
+func syncDefaultNCMAssociationMetadata() {}

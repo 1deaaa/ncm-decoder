@@ -20,9 +20,10 @@ import (
 )
 
 const (
-	ncmExt    = ".ncm"
-	ncmProgID = "ncm-decoder.ncm"
-	ncmAppID  = "ncm-decoder"
+	ncmExt      = ".ncm"
+	ncmProgID   = "ncm-decoder.ncm"
+	ncmAppID    = "ncm-decoder"
+	ncmTypeDesc = "双击解密到当前目录"
 
 	assocStrExecutable = 2
 	shcneAssocChanged  = 0x08000000
@@ -116,7 +117,7 @@ func setDefaultNCMAssociation() (needsUserSettings bool, err error) {
 	if err := setRegString(registry.CURRENT_USER, `Software\Classes\.ncm\OpenWithProgids`, ncmProgID, ""); err != nil {
 		return false, fmt.Errorf("写入 OpenWithProgids 失败: %w", err)
 	}
-	if err := setRegString(registry.CURRENT_USER, `Software\Classes\`+ncmProgID, "", "NCM 加密音频文件"); err != nil {
+	if err := setRegString(registry.CURRENT_USER, `Software\Classes\`+ncmProgID, "", ncmTypeDesc); err != nil {
 		return false, fmt.Errorf("写入 ProgID 描述失败: %w", err)
 	}
 	if err := setRegString(registry.CURRENT_USER, `Software\Classes\`+ncmProgID+`\DefaultIcon`, "", iconLoc); err != nil {
@@ -142,6 +143,32 @@ func setDefaultNCMAssociation() (needsUserSettings bool, err error) {
 	notifyAssocChanged()
 
 	return !isDefaultNCMAssociation(), nil
+}
+
+// syncDefaultNCMAssociationMetadata 在本程序已是默认打开方式时，同步更新文件类型提示与图标路径并刷新资源管理器缓存。
+func syncDefaultNCMAssociationMetadata() {
+	if !isDefaultNCMAssociation() {
+		return
+	}
+	exe, err := currentExePath()
+	if err != nil {
+		return
+	}
+	iconLoc := fmt.Sprintf(`"%s",0`, exe)
+	changed := false
+	if readRegDefaultString(registry.CURRENT_USER, `Software\Classes\`+ncmProgID) != ncmTypeDesc {
+		if setRegString(registry.CURRENT_USER, `Software\Classes\`+ncmProgID, "", ncmTypeDesc) == nil {
+			changed = true
+		}
+	}
+	if readRegDefaultString(registry.CURRENT_USER, `Software\Classes\`+ncmProgID+`\DefaultIcon`) != iconLoc {
+		if setRegString(registry.CURRENT_USER, `Software\Classes\`+ncmProgID+`\DefaultIcon`, "", iconLoc) == nil {
+			changed = true
+		}
+	}
+	if changed {
+		notifyAssocChanged()
+	}
 }
 
 // unsetDefaultNCMAssociation 移除本程序的 .ncm 注册并尽可能恢复原关联。
